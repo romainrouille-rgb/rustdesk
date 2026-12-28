@@ -172,6 +172,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          gh workflow enable flutter-nightly.yml --repo "$GITHUB_REPOSITORY" || true
+          sleep 5
           gh workflow run flutter-nightly.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
           echo "Compilation lancee : onglet Actions > Flutter Nightly Build (1 a 2 heures)."
 
@@ -190,6 +192,8 @@ jobs:
     steps:
       - name: Telecharger les fichiers compiles
         run: |
+          # Evite que la compilation RustDesk d'origine tourne toutes les nuits
+          gh workflow disable flutter-nightly.yml --repo "$GITHUB_REPOSITORY" || true
           mkdir -p in out
           for a in rustdesk-unsigned-macos-aarch64 rustdesk-unsigned-macos-x86_64 rustdesk-unsigned-windows-x86_64; do
             gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$a" -D "in/$a" \
