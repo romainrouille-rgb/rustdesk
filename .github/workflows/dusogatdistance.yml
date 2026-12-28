@@ -1,1 +1,275 @@
+# DusogatDistance - build automatique (Windows + macOS)
+#
+# A placer dans votre fork de rustdesk/rustdesk :
+#   .github/workflows/dusogatdistance.yml   (sur la branche master)
+#
+# Etape 1 (automatique a l'ajout de ce fichier, ou bouton "Run workflow") : cree la branche "dusogatdistance" avec le
+#   nom, l'icone et les reglages Dusogat, puis lance la compilation RustDesk.
+# Etape 2 (automatique, a la fin de la compilation) : renomme les fichiers et
+#   publie une "Release" DusogatDistance (Windows .exe/.zip + macOS .dmg).
+#
+# Base : RustDesk (https://github.com/rustdesk/rustdesk), licence AGPL-3.0.
+# Le code modifie doit rester public (c'est le cas dans ce fork).
 
+name: DusogatDistance
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths: [".github/workflows/dusogatdistance.yml"]
+  workflow_run:
+    workflows: ["Flutter Nightly Build"]
+    types: [completed]
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  APP_NAME: DusogatDistance
+  BRANCH: dusogatdistance
+
+jobs:
+  # --------------------------------------------------------------------------
+  # 1. Personnalisation du code source
+  # --------------------------------------------------------------------------
+  personnaliser:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Recuperer le code RustDesk
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          submodules: recursive
+
+      - name: Integrer hbb_common dans le depot (pour pouvoir le modifier)
+        run: |
+          git rm -q --cached libs/hbb_common
+          rm -rf libs/hbb_common/.git
+          git config -f .gitmodules --remove-section submodule.libs/hbb_common
+          if [ ! -s .gitmodules ]; then git rm -q -f .gitmodules; fi
+
+      - name: Appliquer le nom, les reglages et l'icone DusogatDistance
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          import os, re, sys
+          from PIL import Image, ImageDraw
+
+          APP = os.environ["APP_NAME"]
+
+          def sub(path, old, new, count=1):
+              s = open(path, encoding="utf-8").read()
+              n = s.count(old)
+              if n != count:
+                  sys.exit(f"ERREUR: {path}: '{old}' trouve {n} fois (attendu {count}). "
+                           "RustDesk a change, le script doit etre adapte.")
+              open(path, "w", encoding="utf-8").write(s.replace(old, new))
+              print("ok", path)
+
+          cfg = "libs/hbb_common/src/config.rs"
+
+          # --- Nom de l'application (titre, dossier d'installation, service...)
+          sub(cfg,
+              'pub static ref APP_NAME: RwLock<String> = RwLock::new("RustDesk".to_owned());',
+              f'pub static ref APP_NAME: RwLock<String> = RwLock::new("{APP}".to_owned());')
+
+          # --- Reglages par defaut de chaque nouvelle session distante
+          #  displays_as_individual_windows : un ecran distant = une fenetre
+          #  image_quality=best             : nettete maximale
+          #  privacy_mode                   : ecran du PC distant masque pendant la session
+          #  lock_after_session_end         : PC distant verrouille a la deconnexion
+          defaults = {
+              "displays_as_individual_windows": "Y",
+              "image_quality": "best",
+              "privacy_mode": "Y",
+              "lock_after_session_end": "Y",
+          }
+          pairs = ", ".join(f'("{k}".to_owned(), "{v}".to_owned())' for k, v in defaults.items())
+          sub(cfg,
+              "pub static ref DEFAULT_DISPLAY_SETTINGS: RwLock<HashMap<String, String>> = Default::default();",
+              "pub static ref DEFAULT_DISPLAY_SETTINGS: RwLock<HashMap<String, String>> = "
+              f"RwLock::new(HashMap::from([{pairs}]));")
+
+          # --- Informations du fichier Windows
+          rc = "flutter/windows/runner/Runner.rc"
+          sub(rc, 'VALUE "FileDescription", "RustDesk Remote Desktop"',
+                  f'VALUE "FileDescription", "{APP}"')
+          sub(rc, 'VALUE "ProductName", "RustDesk"', f'VALUE "ProductName", "{APP}"')
+          sub("flutter/windows/runner/main.cpp",
+              'std::wstring app_name = L"RustDesk";', f'std::wstring app_name = L"{APP}";')
+
+          # --- Icone : deux ecrans cote a cote sur fond bleu
+          S = 1024
+          BLUE, DARK, WHITE = (24, 95, 220, 255), (12, 52, 130, 255), (255, 255, 255, 255)
+          img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+          d = ImageDraw.Draw(img)
+          d.rounded_rectangle([40, 40, S - 40, S - 40], radius=210, fill=BLUE)
+
+          def screen(x, y, w, h):
+              d.rounded_rectangle([x, y, x + w, y + h], radius=34, fill=WHITE)
+              d.rounded_rectangle([x + 26, y + 26, x + w - 26, y + h - 26], radius=14, fill=DARK)
+              cx = x + w // 2
+              d.rectangle([cx - 22, y + h, cx + 22, y + h + 60], fill=WHITE)
+              d.rounded_rectangle([cx - 95, y + h + 52, cx + 95, y + h + 84], radius=14, fill=WHITE)
+
+          screen(150, 330, 340, 260)
+          screen(534, 330, 340, 260)
+
+          def png(path, size):
+              if os.path.exists(path):
+                  img.resize((size, size), Image.LANCZOS).save(path)
+                  print("ok", path)
+
+          png("res/icon.png", 1024)
+          png("res/mac-icon.png", 1024)
+          png("res/32x32.png", 32)
+          png("res/64x64.png", 64)
+          png("res/128x128.png", 128)
+          png("res/128x128@2x.png", 256)
+          ico_sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+          for p in ("res/icon.ico", "res/tray-icon.ico",
+                    "flutter/windows/runner/resources/app_icon.ico"):
+              if os.path.exists(p):
+                  img.save(p, format="ICO", sizes=ico_sizes)
+                  print("ok", p)
+          icns = "flutter/macos/Runner/AppIcon.icns"
+          if os.path.exists(icns):
+              img.save(icns, format="ICNS")
+              print("ok", icns)
+
+          svg = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+          <rect x="40" y="40" width="944" height="944" rx="210" fill="#185fdc"/>
+          <g fill="#fff">
+          <rect x="150" y="330" width="340" height="260" rx="34"/>
+          <rect x="298" y="590" width="44" height="60"/><rect x="225" y="642" width="190" height="32" rx="14"/>
+          <rect x="534" y="330" width="340" height="260" rx="34"/>
+          <rect x="682" y="590" width="44" height="60"/><rect x="609" y="642" width="190" height="32" rx="14"/>
+          </g>
+          <g fill="#0c3482">
+          <rect x="176" y="356" width="288" height="208" rx="14"/>
+          <rect x="560" y="356" width="288" height="208" rx="14"/>
+          </g></svg>
+          '''
+          for p in ("flutter/assets/icon.svg", "res/logo.svg", "res/scalable.svg"):
+              if os.path.exists(p):
+                  open(p, "w", encoding="utf-8").write(svg)
+                  print("ok", p)
+          PY
+
+      - name: Publier la branche personnalisee
+        run: |
+          git config user.name "DusogatDistance build"
+          git config user.email "actions@users.noreply.github.com"
+          git checkout -q -B "$BRANCH"
+          git add -A
+          git commit -q -m "DusogatDistance : nom, icone et reglages par defaut"
+          git push -f origin "$BRANCH"
+
+      - name: Lancer la compilation (Windows, macOS...)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run flutter-nightly.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          echo "Compilation lancee : onglet Actions > Flutter Nightly Build (1 a 2 heures)."
+
+  # --------------------------------------------------------------------------
+  # 2. Renommage des fichiers compiles et publication
+  # --------------------------------------------------------------------------
+  publier:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.head_branch == 'dusogatdistance'
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_START: ${{ github.event.workflow_run.run_started_at }}
+    steps:
+      - name: Telecharger les fichiers compiles
+        run: |
+          mkdir -p in out
+          for a in rustdesk-unsigned-macos-aarch64 rustdesk-unsigned-macos-x86_64 rustdesk-unsigned-windows-x86_64; do
+            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$a" -D "in/$a" \
+              || echo "::warning::Fichier absent : $a (cette plateforme a echoue)"
+          done
+          # Installeur Windows en un seul fichier : seulement s'il vient de CETTE compilation
+          FRESH=$(gh release view nightly --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq "[.assets[] | select(.name | test(\"^rustdesk-.*-x86_64\\\\.exe$\")) | select(.createdAt > \"$RUN_START\") | .name] | first // empty" 2>/dev/null || true)
+          if [ -n "$FRESH" ]; then
+            gh release download nightly --repo "$GITHUB_REPOSITORY" -p "$FRESH" -D in/exe
+          fi
+          find in -maxdepth 2 | head -50
+
+      - name: Windows
+        run: |
+          VER=""
+          if ls in/exe/*.exe >/dev/null 2>&1; then
+            f=$(ls in/exe/*.exe | head -1)
+            VER=$(basename "$f" | sed -E 's/^rustdesk-(.*)-x86_64\.exe$/\1/')
+            cp "$f" "out/${APP_NAME}-${VER}-windows-x64.exe"
+          fi
+          W=in/rustdesk-unsigned-windows-x86_64
+          if [ -f "$W/rustdesk.exe" ]; then
+            mv "$W/rustdesk.exe" "$W/${APP_NAME}.exe"
+            mkdir -p zip && mv "$W" "zip/${APP_NAME}"
+            (cd zip && zip -q -r -y "../out/${APP_NAME}-windows-x64-portable.zip" "${APP_NAME}")
+          fi
+          echo "WIN_VER=$VER" >> "$GITHUB_ENV"
+
+      - name: macOS (renommer l'application et recreer le .dmg)
+        run: |
+          VER="$WIN_VER"
+          for dmg in in/rustdesk-unsigned-macos-*/*.dmg; do
+            [ -f "$dmg" ] || continue
+            base=$(basename "$dmg" .dmg)             # rustdesk-1.5.5-aarch64
+            arch=${base##*-}
+            VER=$(echo "$base" | sed -E "s/^rustdesk-(.*)-${arch}$/\1/")
+            label="apple-silicon"; [ "$arch" = "x86_64" ] && label="intel"
+
+            mnt=$(mktemp -d); stage=$(mktemp -d)
+            hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mnt" >/dev/null
+            ditto "$mnt/RustDesk.app" "$stage/${APP_NAME}.app"
+            hdiutil detach "$mnt" >/dev/null
+
+            app="$stage/${APP_NAME}.app"
+            plist="$app/Contents/Info.plist"
+            old=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$plist")
+            mv "$app/Contents/MacOS/$old" "$app/Contents/MacOS/${APP_NAME}"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable ${APP_NAME}" "$plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleName ${APP_NAME}" "$plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName ${APP_NAME}" "$plist" 2>/dev/null \
+              || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string ${APP_NAME}" "$plist"
+
+            # Signature locale (ad hoc), obligatoire pour que l'app se lance sur Mac Apple Silicon
+            codesign --force --deep --sign - "$app"
+            codesign --verify --deep --strict "$app"
+
+            ln -s /Applications "$stage/Applications"
+            hdiutil create -volname "${APP_NAME}" -srcfolder "$stage" -ov -format UDZO \
+              "out/${APP_NAME}-${VER}-mac-${label}.dmg" >/dev/null
+          done
+          echo "VER=${VER:-build}" >> "$GITHUB_ENV"
+          ls -la out
+
+      - name: Publier la version DusogatDistance
+        run: |
+          if [ -z "$(ls -A out)" ]; then
+            echo "::error::Aucun fichier Windows ou macOS n'a ete produit. Voir les erreurs de 'Flutter Nightly Build'."
+            exit 1
+          fi
+          TAG="dusogatdistance-${VER}-${GITHUB_RUN_NUMBER}"
+          cat > notes.md <<EOF
+          **${APP_NAME} ${VER}** - prise en main a distance pour Dusogat.
+
+          - Windows : \`${APP_NAME}-...-windows-x64.exe\` (ou le .zip portable)
+          - Mac recents (M1/M2/M3/M4) : \`...-mac-apple-silicon.dmg\`
+          - Mac Intel : \`...-mac-intel.dmg\`
+
+          Logiciel libre base sur [RustDesk](https://github.com/rustdesk/rustdesk), licence AGPL-3.0.
+          Code source de cette version : https://github.com/${GITHUB_REPOSITORY}/tree/${BRANCH}
+          EOF
+          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" \
+            --title "${APP_NAME} ${VER}" --notes-file notes.md --latest
