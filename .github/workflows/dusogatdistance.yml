@@ -19,7 +19,7 @@ on:
     branches: [master]
     paths: [".github/workflows/dusogatdistance.yml"]
   workflow_run:
-    workflows: ["Flutter Nightly Build"]
+    workflows: ["DusogatDistance Build"]
     types: [completed]
 
 permissions:
@@ -172,10 +172,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow enable flutter-nightly.yml --repo "$GITHUB_REPOSITORY" || true
-          sleep 5
-          gh workflow run flutter-nightly.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
-          echo "Compilation lancee : onglet Actions > Flutter Nightly Build (1 a 2 heures)."
+          gh workflow run dusogat-build.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          echo "Compilation lancee : onglet Actions > DusogatDistance Build (1 a 2 heures)."
 
   # --------------------------------------------------------------------------
   # 2. Renommage des fichiers compiles et publication
@@ -192,7 +190,6 @@ jobs:
     steps:
       - name: Telecharger les fichiers compiles
         run: |
-          # Evite que la compilation RustDesk d'origine tourne toutes les nuits
           gh workflow disable flutter-nightly.yml --repo "$GITHUB_REPOSITORY" || true
           mkdir -p in out
           for a in rustdesk-unsigned-macos-aarch64 rustdesk-unsigned-macos-x86_64 rustdesk-unsigned-windows-x86_64; do
@@ -261,7 +258,7 @@ jobs:
       - name: Publier la version DusogatDistance
         run: |
           if [ -z "$(ls -A out)" ]; then
-            echo "::error::Aucun fichier Windows ou macOS n'a ete produit. Voir les erreurs de 'Flutter Nightly Build'."
+            echo "::error::Aucun fichier Windows ou macOS n'a ete produit. Voir les erreurs de 'DusogatDistance Build'."
             exit 1
           fi
           TAG="dusogatdistance-${VER}-${GITHUB_RUN_NUMBER}"

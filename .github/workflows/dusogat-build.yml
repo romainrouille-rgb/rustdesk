@@ -1,0 +1,17 @@
+# Compile DusogatDistance (branche "dusogatdistance") avec la chaine de build RustDesk.
+# Lance automatiquement par le workflow "DusogatDistance".
+name: DusogatDistance Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    uses: ./.github/workflows/flutter-build.yml
+    secrets: inherit
+    with:
+      upload-artifact: true
+      upload-tag: "nightly"
