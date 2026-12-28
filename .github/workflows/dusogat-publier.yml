@@ -22,10 +22,11 @@ env:
   BRANCH: dusogatdistance
 
 jobs:
-  publier:
-    runs-on: macos-latest
+  windows:
+    runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
+      TAG: dusogatdistance-${{ github.run_number }}
     steps:
       - name: Trouver la compilation a publier
         run: |
@@ -38,24 +39,22 @@ jobs:
           echo "RUN_START=$RUN_START" >> "$GITHUB_ENV"
           echo "Compilation $RUN_ID demarree le $RUN_START"
 
-      - name: Telecharger les fichiers compiles
+      - name: Telecharger les fichiers Windows
         run: |
           mkdir -p in out
-          for a in rustdesk-unsigned-macos-aarch64 rustdesk-unsigned-macos-x86_64 rustdesk-unsigned-windows-x86_64; do
-            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$a" -D "in/$a" \
-              || echo "::warning::Fichier absent : $a (cette plateforme a echoue)"
-          done
-          # Installeur Windows en un seul fichier : seulement s'il vient de CETTE compilation
+          a=rustdesk-unsigned-windows-x86_64
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$a" -D "in/$a" \
+            || echo "::warning::Fichier absent : $a"
+          # Installeur en un seul fichier : seulement s'il vient de CETTE compilation
           FRESH=$(gh release view nightly --repo "$GITHUB_REPOSITORY" --json assets \
             --jq "[.assets[] | select(.name | test(\"^rustdesk-.*-x86_64\\\\.exe$\")) | select(.createdAt > \"$RUN_START\") | .name] | first // empty" 2>/dev/null || true)
+          echo "Installeur trouve : ${FRESH:-aucun}"
           if [ -n "$FRESH" ]; then
             gh release download nightly --repo "$GITHUB_REPOSITORY" -p "$FRESH" -D in/exe
           fi
-          find in -maxdepth 2 | head -50
 
-      - name: Windows
+      - name: Renommer les fichiers Windows
         run: |
-          VER=""
           if ls in/exe/*.exe >/dev/null 2>&1; then
             f=$(ls in/exe/*.exe | head -1)
             VER=$(basename "$f" | sed -E 's/^rustdesk-(.*)-x86_64\.exe$/\1/')
@@ -65,13 +64,58 @@ jobs:
           if [ -f "$W/rustdesk.exe" ]; then
             mv "$W/rustdesk.exe" "$W/${APP_NAME}.exe"
             mkdir -p zip && mv "$W" "zip/${APP_NAME}"
-            (cd zip && zip -q -r -y "../out/${APP_NAME}-windows-x64-portable.zip" "${APP_NAME}")
+            (cd zip && zip -q -r "../out/${APP_NAME}-windows-x64-portable.zip" "${APP_NAME}")
           fi
-          echo "WIN_VER=$VER" >> "$GITHUB_ENV"
+          ls -la out
+
+      - name: Publier la version DusogatDistance
+        run: |
+          cat > notes.md <<EOF
+          **${APP_NAME}** - prise en main a distance pour Dusogat.
+
+          - Windows : \`${APP_NAME}-...-windows-x64.exe\` (ou le .zip portable)
+          - Mac recents (M1/M2/M3/M4) : \`...-mac-apple-silicon.dmg\`
+          - Mac Intel : \`...-mac-intel.dmg\`
+
+          Logiciel libre base sur [RustDesk](https://github.com/rustdesk/rustdesk), licence AGPL-3.0.
+          Code source de cette version : https://github.com/${GITHUB_REPOSITORY}/tree/${BRANCH}
+          EOF
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "${APP_NAME} (${TAG#dusogatdistance-})" --notes-file notes.md --latest
+          if [ -n "$(ls -A out)" ]; then
+            gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            echo "::warning::Aucun fichier Windows dans cette compilation."
+          fi
+
+  mac:
+    needs: windows
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: dusogatdistance-${{ github.run_number }}
+    steps:
+      - name: Trouver la compilation a publier
+        run: |
+          RUN_ID="${{ inputs.run_id }}"
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/dusogat-publier.txt?ref=$GITHUB_SHA" --jq .content | base64 -d | head -1 | tr -dc '0-9')
+          fi
+          RUN_START=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .created_at)
+          echo "RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
+          echo "RUN_START=$RUN_START" >> "$GITHUB_ENV"
+          echo "Compilation $RUN_ID demarree le $RUN_START"
+
+      - name: Telecharger les fichiers macOS
+        run: |
+          mkdir -p in out
+          for a in rustdesk-unsigned-macos-aarch64 rustdesk-unsigned-macos-x86_64; do
+            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$a" -D "in/$a" \
+              || echo "::warning::Fichier absent : $a (pas encore compile)"
+          done
 
       - name: macOS (renommer l'application et recreer le .dmg)
         run: |
-          VER="$WIN_VER"
+          VER=""
           for dmg in in/rustdesk-unsigned-macos-*/*.dmg; do
             [ -f "$dmg" ] || continue
             base=$(basename "$dmg" .dmg)             # rustdesk-1.5.5-aarch64
@@ -104,22 +148,11 @@ jobs:
           echo "VER=${VER:-build}" >> "$GITHUB_ENV"
           ls -la out
 
-      - name: Publier la version DusogatDistance
+
+      - name: Ajouter les fichiers macOS a la version
         run: |
-          if [ -z "$(ls -A out)" ]; then
-            echo "::error::Aucun fichier Windows ou macOS n'a ete produit. Voir les erreurs de 'DusogatDistance Build'."
-            exit 1
+          if [ -n "$(ls -A out)" ]; then
+            gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            echo "::warning::Aucun fichier macOS dans cette compilation."
           fi
-          TAG="dusogatdistance-${VER}-${GITHUB_RUN_NUMBER}"
-          cat > notes.md <<EOF
-          **${APP_NAME} ${VER}** - prise en main a distance pour Dusogat.
-
-          - Windows : \`${APP_NAME}-...-windows-x64.exe\` (ou le .zip portable)
-          - Mac recents (M1/M2/M3/M4) : \`...-mac-apple-silicon.dmg\`
-          - Mac Intel : \`...-mac-intel.dmg\`
-
-          Logiciel libre base sur [RustDesk](https://github.com/rustdesk/rustdesk), licence AGPL-3.0.
-          Code source de cette version : https://github.com/${GITHUB_REPOSITORY}/tree/${BRANCH}
-          EOF
-          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" \
-            --title "${APP_NAME} ${VER}" --notes-file notes.md --latest
